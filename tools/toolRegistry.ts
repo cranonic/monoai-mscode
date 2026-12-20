@@ -14,15 +14,87 @@ function resolvePath(rawPath: string, workspaceRoot: string): string {
   return `${base}/${clean.replace(/^\.\//, '')}`;
 }
 
+// Shell cwd must be a plain absolute path. Extension APIs hand out `file:///...` URIs
+// (workspaceFolders[0].uri) which core taskManager silently ignores (it only accepts '/...'),
+// so commands used to run in the wrong directory.
+export function toShellPath(raw: string | undefined | null): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  if (s.startsWith('content:')) return null; // SAF URI: not a valid process cwd
+  if (s.startsWith('file://')) {
+    const rest = s.slice(7);
+    try { return decodeURIComponent(rest) || '/'; } catch { return rest || '/'; }
+  }
+  return s.startsWith('/') ? s : null;
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\r(?!\n)/g;
+export function cleanTerminalText(t: string): string { return t.replace(ANSI_RE, ''); }
+
+export function clipOutput(text: string, maxLines = 200, maxBytes = 8000): { text: string; truncated: boolean } {
+  let lines = text.split('\n');
+  let truncated = false;
+  if (lines.length > maxLines) {
+    const head = lines.slice(0, 20);
+    const tail = lines.slice(-(maxLines - 20));
+    lines = [...head, `… ${lines.length - maxLines} lines omitted …`, ...tail];
+    truncated = true;
+  }
+  let out = lines.join('\n');
+  if (out.length > maxBytes) {
+    const omitted = out.length - maxBytes;
+    out = `${out.slice(0, 1500)}\n… ${omitted} chars omitted …\n${out.slice(-(maxBytes - 1500))}`;
+    truncated = true;
+  }
+  return { text: out, truncated };
+}
+
+const PROMPT_HINT_RE = /(\?\s*[›>»]|\(y\/n\)|\[y\/N\]|\[Y\/n\]|press enter|Ok to proceed\?|select a (framework|variant)|Project name:)/i;
+
 export const LAZY_TOOLSET_DESCRIPTIONS: Record<string, string> = {
   editor: 'Open/reveal files, inspect active editor text/selection, tabs.',
   git: 'Inspect git status, diff, log, branches, stage, commit.',
   terminal: 'Open terminal panel and send/run commands.',
-  commands: 'Search and invoke any registered Mono Studio command.',
+  commands: 'Search and invoke any registered Mono Studio command (e.g. Open Mono Browser, preview file, sidebar, theme, UI actions).',
   settings: 'Read or update Mono Studio settings.',
   extensions: 'List installed extensions and check status.',
   web: 'Search the web (Tavily key pool) and fetch readable web pages.',
 };
+
+/**
+ * Lightweight intent detector so Mono AI automatically activates the right lazy toolset(s)
+ * before the first model turn when the user asks for IDE commands (e.g. "open mono browser"),
+ * settings, extensions, git, or web research.
+ */
+export function inferToolsetsForPrompt(prompt: string): string[] {
+  const q = (prompt || '').toLowerCase();
+  const out = new Set<string>();
+  if (/\b(mono\s*browser|browser|preview|command|palette|sidebar|theme|layout|panel|devtools|focus|toggle|launch|open\s+(the\s+)?(browser|terminal|settings|explorer|search|git|debug|extensions?|output|problems)|show\s+|hide\s+)\b/.test(q)) {
+    out.add('commands');
+  }
+  if (/\b(setting|config|preference|font\s*size|word\s*wrap|tab\s*size)\b/.test(q)) {
+    out.add('settings');
+    out.add('commands');
+  }
+  if (/\b(extension|plugin|msxt|installed)\b/.test(q)) {
+    out.add('extensions');
+  }
+  if (/\b(git|commit|branch|diff|status|stash|push|pull)\b/.test(q)) {
+    out.add('git');
+  }
+  if (/\b(active\s+file|selection|editor|open\s+file|tab)\b/.test(q)) {
+    out.add('editor');
+  }
+  if (/\b(search\s+(the\s+)?web|google|browse|latest|docs?|http:\/\/|https:\/\/|fetch\s+url)\b/.test(q)) {
+    out.add('web');
+  }
+  if (/\b(terminal|shell|run\s+in\s+terminal)\b/.test(q)) {
+    out.add('terminal');
+    out.add('commands');
+  }
+  return Array.from(out);
+}
 
 export interface ToolRegistryCallbacks {
   onPlanUpdate?: (title: string, steps: TodoItem[]) => void;
@@ -198,36 +270,79 @@ export function createMonoAiTools(callbacks: ToolRegistryCallbacks = {}): ToolDe
     {
       name: 'run_command',
       toolset: 'core',
-      description: 'Execute a shell command in the workspace terminal backend.',
+      description: 'Run a NON-interactive shell command in the workspace; returns output and exit code. No stdin: always pass flags that avoid prompts (--yes, -y, explicit names).',
       readOnly: false,
       risk: 'exec',
       schema: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'Shell command to run.' },
-          cwd: { type: 'string', description: 'Optional working directory.' },
+          command: { type: 'string', description: 'Shell command (non-interactive).' },
+          cwd: { type: 'string', description: 'Optional working directory (default: workspace root).' },
+          timeoutSec: { type: 'number', description: 'Kill after N seconds (default 120, max 900).' },
         },
         required: ['command'],
       },
       handler: async (args, ctx) => {
         const cmd = String(args.command || '').trim();
         if (!cmd) return { ok: false, content: 'Empty command.' };
-        const start = Date.now();
-        try {
-          const out = await ctx.api.terminalSwitch?.run?.(cmd, { cwd: args.cwd || ctx.workspaceRoot });
-          const text = typeof out === 'string' ? out : out?.output || out?.stdout || JSON.stringify(out ?? '');
-          const exitCode = typeof out === 'object' && typeof out?.exitCode === 'number' ? out.exitCode : 0;
+        const baseShellRoot = toShellPath(ctx.workspaceRoot);
+        const resolvedRaw = args.cwd
+          ? resolvePath(String(args.cwd), baseShellRoot || ctx.workspaceRoot)
+          : ctx.workspaceRoot;
+        const cwd = toShellPath(resolvedRaw);
+        if (!cwd) {
           return {
-            ok: exitCode === 0,
-            content: text || '(no output)',
-            meta: { kind: 'terminal', command: cmd, exitCode, durationMs: Date.now() - start },
+            ok: false,
+            content: 'Cannot run commands here: the workspace is not a plain filesystem path (e.g. an Android SAF content:// folder). Ask the user to open a folder under Termux/app storage, or pass an absolute cwd.',
+            meta: { kind: 'terminal', command: cmd, exitCode: -1, durationMs: 0 },
+          };
+        }
+        const tasks = ctx.api.tasks;
+        if (!tasks?.execute) return { ok: false, content: 'tasks API unavailable; cannot capture command output.' };
+        const timeoutMs = Math.min(900, Math.max(5, Number(args.timeoutSec) || 120)) * 1000;
+        const start = Date.now();
+        let buf = '';
+        const MAX_BUF = 400_000;
+        const exec = tasks.execute(cmd, (d: string) => {
+          buf += d;
+          if (buf.length > MAX_BUF) buf = buf.slice(-MAX_BUF);
+          ctx.onProgress?.(cleanTerminalText(d));
+        }, {
+          cwd,
+          env: { CI: '1', npm_config_yes: 'true', npm_config_update_notifier: 'false', FORCE_COLOR: '0', TERM: 'dumb' },
+          execType: ctx.api.terminalSwitch?.getDefaultBackend?.(),
+        });
+        let timedOut = false;
+        let aborted = false;
+        const timer = setTimeout(() => { timedOut = true; try { exec.terminate(); } catch { /* ignore */ } }, timeoutMs);
+        const onAbort = () => { aborted = true; try { exec.terminate(); } catch { /* ignore */ } };
+        ctx.signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const res = await exec.result;
+          const exitCode = typeof res?.exitCode === 'number' ? res.exitCode : 1;
+          const clean = cleanTerminalText(buf).trim();
+          const { text, truncated } = clipOutput(clean);
+          const waiting = exitCode !== 0 || timedOut ? PROMPT_HINT_RE.test(clean.slice(-400)) : false;
+          const notes: string[] = [];
+          if (timedOut) notes.push(`Timed out after ${timeoutMs / 1000}s and was killed.`);
+          if (aborted) notes.push('Aborted by user.');
+          if (waiting) notes.push('The command appears to have been waiting for interactive input. Re-run with non-interactive flags.');
+          if (!clean) notes.push('No output was produced. Do NOT assume success: verify results (list_dir/read_file) before reporting.');
+          if (truncated) notes.push('Output truncated.');
+          return {
+            ok: exitCode === 0 && !timedOut && !aborted,
+            content: `exit code ${exitCode}  cwd ${cwd}\n${text || '(no output)'}${notes.length ? `\n[${notes.join(' ')}]` : ''}`,
+            meta: { kind: 'terminal', command: cmd, exitCode, durationMs: Date.now() - start, cwd, timedOut, truncated },
           };
         } catch (err: any) {
           return {
             ok: false,
             content: err?.message || String(err),
-            meta: { kind: 'terminal', command: cmd, exitCode: 1, durationMs: Date.now() - start },
+            meta: { kind: 'terminal', command: cmd, exitCode: 1, durationMs: Date.now() - start, cwd },
           };
+        } finally {
+          clearTimeout(timer);
+          ctx.signal?.removeEventListener('abort', onAbort);
         }
       },
     },
@@ -319,13 +434,26 @@ export function createMonoAiTools(callbacks: ToolRegistryCallbacks = {}): ToolDe
       handler: async (args, ctx) => {
         if (args.enable && LAZY_TOOLSET_DESCRIPTIONS[args.enable]) {
           ctx.enableToolset?.(args.enable);
-          return { ok: true, content: `Enabled toolset '${args.enable}': ${LAZY_TOOLSET_DESCRIPTIONS[args.enable]}` };
+          const activated = tools
+            .filter((t) => t.toolset === args.enable)
+            .map((t) => `- ${t.name}: ${t.description}`)
+            .join('\n');
+          return {
+            ok: true,
+            content: `Enabled toolset '${args.enable}' (${LAZY_TOOLSET_DESCRIPTIONS[args.enable]}). Now available for immediate use:\n${activated}`,
+          };
         }
         const q = String(args.query || '').toLowerCase();
-        const matches = Object.entries(LAZY_TOOLSET_DESCRIPTIONS)
+        const matchingSets = Object.entries(LAZY_TOOLSET_DESCRIPTIONS)
           .filter(([k, v]) => !q || k.includes(q) || v.toLowerCase().includes(q))
           .map(([k, v]) => `${k} (${ctx.enabledToolsets.includes(k) ? 'enabled' : 'available'}): ${v}`);
-        return { ok: true, content: matches.join('\n') || 'No matching toolsets.' };
+        const matchingTools = q
+          ? tools
+              .filter((t) => t.toolset !== 'core' && (`${t.name} ${t.description} ${t.toolset}`).toLowerCase().includes(q))
+              .map((t) => `tool ${t.name} [toolset=${t.toolset}]: ${t.description}`)
+          : [];
+        const lines = [...matchingSets, ...matchingTools];
+        return { ok: true, content: lines.join('\n') || 'No matching toolsets. Call tool_search with enable="commands" to search all Mono Studio commands.' };
       },
     },
 
@@ -411,7 +539,7 @@ export function createMonoAiTools(callbacks: ToolRegistryCallbacks = {}): ToolDe
     {
       name: 'run_command_by_id',
       toolset: 'commands',
-      description: 'Execute a registered Mono Studio command by its command ID.',
+      description: 'Execute a registered Mono Studio command by its command ID (e.g. mscode.browser.open).',
       readOnly: false,
       risk: 'exec',
       schema: {

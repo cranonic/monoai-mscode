@@ -43,6 +43,7 @@ export function activate(context: any, injectedApi?: any) {
   const panelDisp = api.window.sidebar.registerPanel({
     activityBarId: MONO_AI_EXT_ID,
     header: { title: 'Mono AI' },
+    hideHeader: true,
     sections: [
       {
         id: 'chat',
@@ -50,10 +51,12 @@ export function activate(context: any, injectedApi?: any) {
         fillHeight: true,
         permanent: true,
         showGuideLine: false,
+        scrollBody: false,
         content: MonoAiChatView,
       },
     ],
   });
+  api.window.sidebar.setHeaderVisible?.(MONO_AI_EXT_ID, false);
   if (panelDisp && Array.isArray(context?.subscriptions)) {
     context.subscriptions.push(panelDisp);
   }

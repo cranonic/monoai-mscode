@@ -898,3 +898,319 @@
   white-space: nowrap;
 }
 
+/* Fixed-viewport scroll containment */
+.mono-ai-messages-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mono-ai-messages {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Header overflow menu */
+.mono-ai-overflow-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mono-ai-overflow-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 60;
+  min-width: 186px;
+  max-width: 240px;
+  padding: 4px;
+  border-radius: 4px;
+  border: 1px solid var(--ms-border-light, var(--ms-separator, rgba(255, 255, 255, 0.14)));
+  background: var(--ms-menu-bg, var(--ms-bg-side, #252526));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mono-ai-overflow-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ms-text-main);
+  font-family: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mono-ai-overflow-item:active,
+.mono-ai-overflow-item:focus-visible {
+  background: var(--ms-icon-hover-bg, var(--ms-bg-surface, rgba(255, 255, 255, 0.1)));
+  outline: none;
+}
+
+.mono-ai-overflow-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--ms-border-light, var(--ms-separator, rgba(255, 255, 255, 0.12)));
+}
+
+/* Message actions, timestamps, and branching tree switcher */
+.mono-ai-user-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mono-ai-assistant-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mono-ai-msg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--ms-text-faded);
+}
+
+.mono-ai-msg-actions.user {
+  justify-content: flex-start;
+  padding-left: 2px;
+}
+
+.mono-ai-msg-actions.assistant {
+  justify-content: space-between;
+  padding-top: 2px;
+}
+
+.mono-ai-msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ms-text-faded);
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.mono-ai-msg-action-btn:active,
+.mono-ai-msg-action-btn:focus-visible {
+  background: var(--ms-icon-hover-bg, var(--ms-bg-surface, rgba(255, 255, 255, 0.08)));
+  color: var(--ms-text-main);
+  outline: none;
+}
+
+.mono-ai-msg-timestamp {
+  font-size: 10px;
+  color: var(--ms-text-faded);
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.mono-ai-branch-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  color: var(--ms-text-faded);
+  font-variant-numeric: tabular-nums;
+}
+
+.mono-ai-branch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ms-text-faded);
+  cursor: pointer;
+  padding: 0;
+}
+
+.mono-ai-branch-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.mono-ai-branch-btn:not(:disabled):active,
+.mono-ai-branch-btn:not(:disabled):focus-visible {
+  background: var(--ms-icon-hover-bg, var(--ms-bg-surface, rgba(255, 255, 255, 0.08)));
+  color: var(--ms-text-main);
+  outline: none;
+}
+
+.mono-ai-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  margin-bottom: 5px;
+  border-radius: 3px;
+  border: 1px solid var(--ms-accent);
+  background: rgba(0, 122, 204, 0.12);
+  font-size: 10.5px;
+  color: var(--ms-text-main);
+}
+
+.mono-ai-jump-bottom {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid var(--ms-border-light, var(--ms-separator, rgba(255, 255, 255, 0.14)));
+  background: var(--ms-bg-side);
+  color: var(--ms-text-main);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  padding: 0;
+}
+
+.mono-ai-jump-bottom:active {
+  background: var(--ms-bg-surface, rgba(255, 255, 255, 0.1));
+}
+
+/* Explorer / MonoEditor-style suggestion fallback widget */
+.mono-ai-suggest-widget {
+  position: relative;
+  margin-bottom: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--ms-border-light, var(--ms-separator, rgba(255, 255, 255, 0.16)));
+  background: var(--ms-bg-side, #252526);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 230px;
+  z-index: 40;
+}
+
+.mono-ai-suggest-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 3px 0;
+}
+
+.mono-ai-suggest-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--ms-text-main);
+  min-width: 0;
+}
+
+.mono-ai-suggest-row.is-focused,
+.mono-ai-suggest-row:active {
+  background: var(--ms-list-active-bg, rgba(0, 122, 204, 0.28));
+}
+
+.mono-ai-suggest-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ms-accent);
+  flex-shrink: 0;
+}
+
+.mono-ai-suggest-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mono-ai-suggest-label {
+  font-family: var(--ms-editor-font-family, ui-monospace, monospace);
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mono-ai-suggest-match {
+  color: var(--ms-accent, #58a6ff);
+  font-weight: 600;
+}
+
+.mono-ai-suggest-desc {
+  font-size: 10.5px;
+  color: var(--ms-text-faded);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mono-ai-suggest-detail {
+  font-size: 10px;
+  color: var(--ms-text-faded);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.mono-ai-suggest-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--ms-border-light, var(--ms-separator, rgba(255, 255, 255, 0.1)));
+  font-size: 10px;
+  color: var(--ms-text-faded);
+}
+
+.mono-ai-suggest-footer > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mono-ai-suggest-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ensure zero horizontal overflow inside providers overlay */
+.mono-ai-provider-body,
+.mono-ai-provider-item,
+.mono-ai-overlay-body {
+  max-width: 100%;
+  overflow-x: hidden;
+}

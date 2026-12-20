@@ -36,12 +36,7 @@ interface ProvidersOverlayProps {
   onClose: () => void;
 }
 
-const FILTER_TABS: Array<{ id: 'all' | 'popular' | 'local' | 'connected'; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'popular', label: 'Popular' },
-  { id: 'local', label: 'Local' },
-  { id: 'connected', label: 'Connected' },
-];
+type LocalProviderTab = 'available' | 'try' | 'all' | 'popular' | 'local';
 
 export const ProvidersOverlay: React.FC<ProvidersOverlayProps> = ({
   apiRef,
@@ -66,11 +61,54 @@ export const ProvidersOverlay: React.FC<ProvidersOverlayProps> = ({
   onOpenAbout,
   onClose,
 }) => {
+  const hasKey = (p: ProviderDef) =>
+    Boolean(keys[p.id]?.trim() || (p.id === 'custom' && keys['openai-compat']?.trim()));
+
+  const isConnected = (p: ProviderDef) =>
+    Boolean(providerStatus[p.id]?.ok || (hasKey(p) && !providerStatus[p.id]?.error));
+
+  const hasConnected = useMemo(
+    () => PROVIDER_REGISTRY.some((p) => isConnected(p)),
+    [keys, providerStatus],
+  );
+
   const [query, setQuery] = useState('');
+  const [activeTab, setActiveTab] = useState<LocalProviderTab>(() => {
+    if (filter === 'popular' || filter === 'local') return filter;
+    if (filter === 'connected') return hasConnected ? 'available' : 'try';
+    return hasConnected ? 'available' : 'try';
+  });
   const [expandedId, setExpandedId] = useState<string | null>(activeProviderId || 'openrouter');
   const [advancedOpenId, setAdvancedOpenId] = useState<string | null>(null);
   const [draftBaseUrl, setDraftBaseUrl] = useState<Record<string, string>>({});
   const [confirmUrlId, setConfirmUrlId] = useState<string | null>(null);
+
+  // Sync when parent explicitly opens overlay with a specific filter
+  React.useEffect(() => {
+    if (filter === 'popular' || filter === 'local') {
+      setActiveTab(filter);
+    } else if (filter === 'connected') {
+      setActiveTab(hasConnected ? 'available' : 'try');
+    }
+  }, [filter, hasConnected]);
+
+  // Keep leading tab valid when the user connects or disconnects their only key
+  React.useEffect(() => {
+    if (hasConnected && activeTab === 'try') setActiveTab('available');
+    else if (!hasConnected && activeTab === 'available') setActiveTab('try');
+  }, [hasConnected, activeTab]);
+
+  const filterTabs = useMemo<Array<{ id: LocalProviderTab; label: string }>>(() => {
+    const lead: { id: LocalProviderTab; label: string } = hasConnected
+      ? { id: 'available', label: 'Available' }
+      : { id: 'try', label: 'Try' };
+    return [
+      lead,
+      { id: 'all', label: 'All' },
+      { id: 'popular', label: 'Popular' },
+      { id: 'local', label: 'Local' },
+    ];
+  }, [hasConnected]);
 
   const MsButton = uiComponents?.Button;
   const MsInputBox = uiComponents?.InputBox;
@@ -84,15 +122,13 @@ export const ProvidersOverlay: React.FC<ProvidersOverlayProps> = ({
     }
   };
 
-  const hasKey = (p: ProviderDef) =>
-    Boolean(keys[p.id]?.trim() || (p.id === 'custom' && keys['openai-compat']?.trim()));
-
   const filteredProviders = useMemo(() => {
     const q = query.trim().toLowerCase();
     return PROVIDER_REGISTRY.filter((p) => {
-      if (filter === 'popular' && !p.popular) return false;
-      if (filter === 'local' && !p.isLocal) return false;
-      if (filter === 'connected' && !hasKey(p) && !p.isLocal) return false;
+      if (activeTab === 'available' && !isConnected(p)) return false;
+      if (activeTab === 'try' && p.id !== 'openrouter' && !p.isLocal) return false;
+      if (activeTab === 'popular' && !p.popular) return false;
+      if (activeTab === 'local' && !p.isLocal) return false;
       if (!q) return true;
       return (
         p.label.toLowerCase().includes(q) ||
@@ -101,7 +137,7 @@ export const ProvidersOverlay: React.FC<ProvidersOverlayProps> = ({
         p.description.toLowerCase().includes(q)
       );
     });
-  }, [filter, query, keys]);
+  }, [activeTab, query, keys, providerStatus]);
 
   const handleSaveBaseUrl = (p: ProviderDef) => {
     const nextUrl = (draftBaseUrl[p.id] ?? getProviderBaseUrl(p.id, settings, baseUrlOverrides)).trim();
@@ -196,8 +232,8 @@ export const ProvidersOverlay: React.FC<ProvidersOverlayProps> = ({
 
         {/* Filter segmented tabs */}
         <div className="mono-ai-filter-bar" style={S.filterBar} role="tablist" aria-label="Filter providers">
-          {FILTER_TABS.map((tab) => {
-            const active = filter === tab.id;
+          {filterTabs.map((tab) => {
+            const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
@@ -206,7 +242,11 @@ export const ProvidersOverlay: React.FC<ProvidersOverlayProps> = ({
                 aria-selected={active}
                 className={`mono-ai-filter-tab ${active ? 'active' : ''}`}
                 style={active ? { ...S.filterTab, ...S.filterTabActive } : S.filterTab}
-                onClick={() => onFilterChange(tab.id)}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === 'available' || tab.id === 'try') onFilterChange('connected');
+                  else onFilterChange(tab.id);
+                }}
               >
                 {tab.label}
               </button>

@@ -66,6 +66,8 @@ export interface AgentLoopConfig {
   askUser?: (req: QuestionRequest) => Promise<string>;
   recordCheckpoint?: (filePath: string) => Promise<void>;
   enableToolset?: (toolsetId: string) => void;
+  getTools?: () => ToolDefinition[];
+  getEnabledToolsets?: () => string[];
   sessionAllowedTools?: Set<string>;
 }
 
@@ -152,7 +154,14 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<{
 }> {
   const history: NeutralMessage[] = [...config.messages];
   const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, estimatedCostUsd: 0 };
-  const toolMap = new Map<string, ToolDefinition>(config.tools.map((t) => [t.name, t]));
+  let activeTools = config.tools;
+  let toolMap = new Map<string, ToolDefinition>(activeTools.map((t) => [t.name, t]));
+  const refreshTools = () => {
+    if (config.getTools) {
+      activeTools = config.getTools();
+      toolMap = new Map<string, ToolDefinition>(activeTools.map((t) => [t.name, t]));
+    }
+  };
   const sessionAllowed = config.sessionAllowedTools ?? new Set<string>();
   const callSignatureCounts = new Map<string, number>();
   const errorCounts = new Map<string, number>();
@@ -190,13 +199,14 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<{
       const rawArgsByCall = new Map<string, { name: string; raw: string }>();
       let turnUsage: TokenUsage | undefined;
 
+      refreshTools();
       const req: ProviderStreamRequest = {
         model: config.model,
         apiKey: config.apiKey,
         baseUrl: config.baseUrl,
         systemPrompt: config.systemPrompt,
         messages: history,
-        tools: config.tools.length > 0 ? config.tools : undefined,
+        tools: activeTools.length > 0 ? activeTools : undefined,
         temperature: config.temperature,
         maxOutputTokens: config.maxOutputTokens,
         reasoningEffort: config.reasoningEffort,
@@ -456,8 +466,11 @@ export async function runAgentLoop(config: AgentLoopConfig): Promise<{
           requestApproval: config.requestApproval,
           askUser: config.askUser,
           recordCheckpoint: config.recordCheckpoint,
-          enableToolset: config.enableToolset,
-          enabledToolsets: config.enabledToolsets,
+          enableToolset: (toolsetId) => {
+            config.enableToolset?.(toolsetId);
+            refreshTools();
+          },
+          enabledToolsets: config.getEnabledToolsets ? config.getEnabledToolsets() : config.enabledToolsets,
           api: config.api,
           settings: config.settings,
         };

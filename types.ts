@@ -77,6 +77,7 @@ export interface MessageMeta {
   checkpointId?: string;
   aborted?: boolean;
   error?: string;
+  edited?: boolean;
 }
 
 export interface NeutralMessage {
@@ -275,6 +276,8 @@ export interface SessionRecord {
   workspaceKey: string;
   mode: AgentMode;
   messages: NeutralMessage[];
+  /** Selected child message id per parentId ('__root__' for root) for branching < > history navigation. */
+  activeChildByParent?: Record<string, string>;
   plan?: PlanState | null;
   todos?: TodoItem[];
   usage: TokenUsage;

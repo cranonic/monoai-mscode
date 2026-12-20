@@ -55,7 +55,7 @@ import {
   readLegacyLocalKeys,
 } from './providers/secretsBridge';
 import { runAgentLoop } from './agent/agentLoop';
-import { createMonoAiTools, selectActiveTools } from './tools/toolRegistry';
+import { createMonoAiTools, inferToolsetsForPrompt, selectActiveTools } from './tools/toolRegistry';
 import { defaultCheckpointManager } from './checkpoints/checkpointStore';
 import {
   compactMessages,
@@ -65,6 +65,11 @@ import {
   saveSessionsToStorage,
   serializeSessionJsonl,
 } from './session/sessionStore';
+import {
+  ROOT_PARENT_KEY,
+  getActiveBranch,
+  getAncestorsBeforeMessage,
+} from './session/messageTree';
 import { defaultTavilyPool } from './web/tavilyPool';
 
 type StateCreator<T> = (
@@ -107,6 +112,18 @@ const CONSENT_KEY = 'ms-mono-ai-terms-accepted';
 const PINNED_MODELS_KEY = 'ms-mono-ai-pinned-models-v1';
 const BASE_URL_OVERRIDES_KEY = 'ms-mono-ai-base-urls-v1';
 const ACTIVE_PROVIDER_KEY = 'ms-mono-ai-active-provider-v1';
+const ACTIVE_MODEL_KEY = 'ms-mono-ai-active-model-v1';
+
+// Module-level scroll memory survives Activity Bar tab switches (unmount/remount)
+const sessionScrollMemory = new Map<string, { top: number; atBottom: boolean }>();
+
+export function getSavedSessionScroll(sessionId: string): { top: number; atBottom: boolean } {
+  return sessionScrollMemory.get(sessionId) ?? { top: 0, atBottom: true };
+}
+
+export function setSavedSessionScroll(sessionId: string, top: number, atBottom: boolean): void {
+  sessionScrollMemory.set(sessionId, { top, atBottom });
+}
 
 export interface StreamingStep {
   id: string;
@@ -161,6 +178,7 @@ interface MonoAiState {
   showAbout: boolean;
   showHistory: boolean;
   showKeyModal: boolean;
+  editingMessageId: string | null;
   providersFilter: 'all' | 'popular' | 'local' | 'connected';
   keys: Record<string, string>;
   providerBaseUrlOverrides: Record<string, string>;
@@ -216,7 +234,11 @@ interface MonoAiState {
   exportActive: (format: 'md' | 'jsonl') => string;
   compactActive: () => void;
 
-  sendMessage: (text: string, opts?: { steer?: boolean }) => Promise<void>;
+  sendMessage: (text: string, opts?: { steer?: boolean; editMessageId?: string }) => Promise<void>;
+  startEditingMessage: (msgId: string) => void;
+  cancelEditingMessage: () => void;
+  switchBranch: (parentKey: string, delta: -1 | 1) => void;
+  regenerateFrom: (assistantMsgId: string) => Promise<void>;
   stop: () => void;
   resolveApproval: (d: ApprovalDecision) => void;
   resolveQuestion: (ans: string) => void;
@@ -238,8 +260,12 @@ if (initialKeys.tavily) {
 const initialCachedCatalog = loadCachedOpenRouterCatalog();
 const initialPinned = readJsonStorage<string[]>(PINNED_MODELS_KEY, []);
 const initialBaseUrls = readJsonStorage<Record<string, string>>(BASE_URL_OVERRIDES_KEY, {});
+const initialHasSavedProvider =
+  typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(ACTIVE_PROVIDER_KEY));
 const initialActiveProvider =
   typeof localStorage !== 'undefined' ? localStorage.getItem(ACTIVE_PROVIDER_KEY) || 'openrouter' : 'openrouter';
+const initialSelectedModel =
+  typeof localStorage !== 'undefined' ? localStorage.getItem(ACTIVE_MODEL_KEY) || '' : '';
 
 function getAcceptedTerms(): string {
   if (typeof localStorage === 'undefined') return '';
@@ -261,8 +287,10 @@ function buildSystemPrompt(mode: AgentMode, settings: Record<string, any>, enabl
   return [
     'You are Mono AI, a coding assistant embedded inside Mono Studio.',
     modeNote,
-    `Enabled lazy toolsets: ${enabledToolsets.join(', ') || 'none'}. Use tool_search to enable others (editor, git, terminal, commands, settings, extensions, web).`,
+    `Enabled lazy toolsets: ${enabledToolsets.join(', ') || 'none'}. Available lazy toolsets: editor, git, terminal, commands, settings, extensions, web.`,
+    'Before ever telling the user you lack a tool or IDE command (for example opening Mono Browser, previewing a file, toggling sidebar/panel, changing settings), FIRST call `tool_search` with `enable` for the matching toolset (e.g. `commands`), then call `list_commands` and `run_command_by_id` (e.g. `mscode.browser.open`).',
     'Keep edits minimal, prefer apply_patch/edit_lines over rewriting whole files, and be concise.',
+    'run_command has NO stdin and runs non-interactively: use explicit flags (e.g. `npm create vite@latest my-app -- --template react`, `--yes`). Keep the user\'s exact arguments. Never report success from an exit code alone: read the returned output and verify with list_dir/read_file that the expected files exist.',
     webNote,
     extra,
   ].filter(Boolean).join('\n');
@@ -313,7 +341,7 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
     activeSessionId: bootSession.id,
     mode: bootSession.mode || 'agent',
     activeProviderId: initialActiveProvider,
-    selectedModelId: 'openrouter/auto',
+    selectedModelId: initialSelectedModel || 'openrouter/auto',
     enabledToolsets: ['editor', 'git', 'web'],
     isRunning: false,
     streamingText: '',
@@ -329,6 +357,7 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
     showAbout: false,
     showHistory: false,
     showKeyModal: false,
+    editingMessageId: null,
     providersFilter: 'all',
     keys: initialKeys,
     providerBaseUrlOverrides: initialBaseUrls,
@@ -346,8 +375,18 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
     bindApi: (api) => {
       set({ apiRef: api });
       const settings = get().getSettings();
-      const defaultProvider = settings['mono-ai.provider.default'] || get().activeProviderId || 'openrouter';
-      const defaultModel = settings['mono-ai.model.balanced'] || pickDefaultModelForProvider(defaultProvider, get().getCatalog());
+      const catalog = get().getCatalog();
+      const savedProvider = initialHasSavedProvider ? get().activeProviderId : '';
+      const defaultProvider = savedProvider || settings['mono-ai.provider.default'] || 'openrouter';
+      const currentSelected = get().selectedModelId;
+      const selectedMatchesProvider = catalog.some(
+        (m) => m.id === currentSelected && String(m.provider) === String(defaultProvider),
+      );
+      const defaultModel = selectedMatchesProvider
+        ? currentSelected
+        : defaultProvider === 'openrouter' && settings['mono-ai.model.balanced']
+          ? settings['mono-ai.model.balanced']
+          : pickDefaultModelForProvider(defaultProvider, catalog);
       const defaultMode = settings['mono-ai.mode.default'] || 'agent';
       const defaultToolsets = Array.isArray(settings['mono-ai.toolsets.enabled'])
         ? settings['mono-ai.toolsets.enabled']
@@ -452,10 +491,13 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
     },
 
     setActiveProviderId: (providerId) => {
-      if (typeof localStorage !== 'undefined') {
-        try { localStorage.setItem(ACTIVE_PROVIDER_KEY, providerId); } catch { /* ignore */ }
-      }
       const nextModel = pickDefaultModelForProvider(providerId, get().getCatalog());
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(ACTIVE_PROVIDER_KEY, providerId);
+          localStorage.setItem(ACTIVE_MODEL_KEY, nextModel);
+        } catch { /* ignore */ }
+      }
       set({ activeProviderId: providerId, selectedModelId: nextModel });
     },
 
@@ -693,7 +735,12 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
       set({ mode });
       updateActiveSession((s) => ({ ...s, mode, updatedAt: Date.now() }));
     },
-    setSelectedModelId: (modelId) => set({ selectedModelId: modelId }),
+    setSelectedModelId: (modelId) => {
+      if (typeof localStorage !== 'undefined') {
+        try { localStorage.setItem(ACTIVE_MODEL_KEY, modelId); } catch { /* ignore */ }
+      }
+      set({ selectedModelId: modelId });
+    },
     toggleToolset: (toolsetId) => {
       set((prev) => {
         const has = prev.enabledToolsets.includes(toolsetId);
@@ -725,6 +772,7 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
           lastError: null,
           lastErrorAuthProvider: null,
           showHistory: false,
+          editingMessageId: null,
         };
       });
     },
@@ -737,6 +785,7 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
         activeSessionId: found.id,
         mode: found.mode || 'agent',
         showHistory: false,
+        editingMessageId: null,
         lastError: null,
         lastErrorAuthProvider: null,
       });
@@ -832,6 +881,221 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
       set((prev) => ({ sessions: [...prev.sessions] }));
     },
 
+    startEditingMessage: (msgId) => set({ editingMessageId: msgId }),
+    cancelEditingMessage: () => set({ editingMessageId: null }),
+
+    switchBranch: (parentKey, delta) => {
+      updateActiveSession((s) => {
+        const { branchInfoById } = getActiveBranch(s.messages, s.activeChildByParent);
+        // Find sibling list for parentKey
+        let siblings: string[] | null = null;
+        let currentIdx = 0;
+        for (const info of branchInfoById.values()) {
+          if (info.parentKey === parentKey) {
+            siblings = info.siblingIds;
+            currentIdx = info.index;
+            break;
+          }
+        }
+        if (!siblings || siblings.length <= 1) return s;
+        const nextIdx = Math.max(0, Math.min(siblings.length - 1, currentIdx + delta));
+        if (nextIdx === currentIdx) return s;
+        return {
+          ...s,
+          activeChildByParent: {
+            ...(s.activeChildByParent || {}),
+            [parentKey]: siblings[nextIdx]!,
+          },
+        };
+      });
+    },
+
+    regenerateFrom: async (assistantMsgId) => {
+      if (get().isRunning) return;
+      const session = get().getActiveSession();
+      const { ancestors, parentId, parentKey } = getAncestorsBeforeMessage(session.messages, assistantMsgId);
+      if (ancestors.length === 0) return;
+
+      const settings = get().getSettings();
+      const catalog = get().getCatalog();
+      const activeProv = get().activeProviderId;
+      const chosenModel =
+        catalog.find((m) => m.id === get().selectedModelId && String(m.provider) === String(activeProv)) ??
+        catalog.find((m) => String(m.provider) === String(activeProv)) ??
+        resolveModelByClass(get().selectedModelId || 'openrouter/auto', settings, catalog);
+      const providerId = String(chosenModel.provider);
+      const apiKey = get().getApiKey(providerId);
+      const baseUrl = getProviderBaseUrl(providerId, settings, get().providerBaseUrlOverrides);
+      const isLocal = isProviderLocal(providerId, baseUrl);
+      if (!apiKey && !isLocal) {
+        set({
+          showKeyModal: true,
+          lastError: `Connect ${getProviderDef(providerId)?.label || providerId} or paste an API key to continue.`,
+          lastErrorAuthProvider: providerId,
+        });
+        return;
+      }
+
+      const lastUserPrompt = ancestors
+        .filter((m) => m.role === 'user')
+        .slice(-1)[0]
+        ?.parts.filter((p) => p.type === 'text')
+        .map((p) => (p as any).text)
+        .join(' ') || '';
+
+      const autoSets = inferToolsetsForPrompt(lastUserPrompt);
+      if (autoSets.length > 0) {
+        const merged = Array.from(new Set([...get().enabledToolsets, ...autoSets]));
+        if (merged.length !== get().enabledToolsets.length) {
+          set({ enabledToolsets: merged });
+        }
+      }
+
+      const ctrl = new AbortController();
+      set({
+        isRunning: true,
+        abortCtrl: ctrl,
+        streamingText: '',
+        streamingThinking: '',
+        streamingSteps: [],
+        lastError: null,
+        lastErrorAuthProvider: null,
+      });
+
+      const allTools = createMonoAiTools({
+        onPlanUpdate: (title: string, steps: TodoItem[]) => {
+          updateActiveSession((s) => ({ ...s, plan: { title, steps, approved: false }, todos: steps }));
+        },
+        onTodosUpdate: (steps: TodoItem[]) => {
+          updateActiveSession((s) => ({ ...s, todos: steps }));
+        },
+        getTavilyKeys: () => get().getTavilyKeys(),
+      });
+      const getCurrentTools = () =>
+        selectActiveTools(
+          allTools,
+          get().mode,
+          get().enabledToolsets,
+          settings['mono-ai.lazyTools'] !== false,
+        );
+
+      const api = get().apiRef;
+      const workspaceRoot = api?.workspace?.workspaceFolders?.[0]?.uri || api?.workspace?.workspacePath || '/';
+
+      const result = await runAgentLoop({
+        sessionId: session.id,
+        mode: get().mode,
+        permissionMode: (settings['mono-ai.permission.mode'] || 'autoEdit') as PermissionMode,
+        model: chosenModel,
+        apiKey,
+        baseUrl,
+        systemPrompt: buildSystemPrompt(get().mode, settings, get().enabledToolsets),
+        messages: ancestors,
+        tools: getCurrentTools(),
+        getTools: getCurrentTools,
+        enabledToolsets: get().enabledToolsets,
+        getEnabledToolsets: () => get().enabledToolsets,
+        workspaceRoot,
+        maxSteps: Number(settings['mono-ai.maxSteps'] ?? 20),
+        maxTokensPerRun: Number(settings['mono-ai.maxTokensPerRun'] ?? 120000),
+        maxCostPerRun: Number(settings['mono-ai.maxCostPerRun'] ?? 1.5),
+        parallelTools: settings['mono-ai.parallelTools'] !== false,
+        stuckDetection: settings['mono-ai.stuckDetection'] !== false,
+        toolResultMaxBytes: Number(settings['mono-ai.toolResult.maxBytes'] ?? 8192),
+        toolResultMaxLines: Number(settings['mono-ai.toolResult.maxLines'] ?? 200),
+        reasoningEffort: settings['mono-ai.reasoningEffort'] || 'auto',
+        temperature: Number(settings['mono-ai.temperature'] ?? 0.2),
+        maxOutputTokens: Number(settings['mono-ai.maxOutputTokens'] ?? 4096),
+        promptCaching: settings['mono-ai.promptCaching'] !== false,
+        redactSecrets: settings['mono-ai.redactSecrets'] !== false,
+        signal: ctrl.signal,
+        api,
+        settings,
+        sessionAllowedTools: get().sessionAllowedTools,
+        streamFn: (req) =>
+          streamWithProvider(
+            {
+              ...req,
+              headers: {
+                ...getProviderDefaultHeaders(providerId),
+                ...(req.headers || {}),
+              },
+            },
+            {
+              maxRetries: Number(settings['mono-ai.network.retry.max'] ?? 2),
+              backoffMs: Number(settings['mono-ai.network.retry.backoffMs'] ?? 750),
+            },
+          ),
+        requestApproval: (req) => new Promise<ApprovalDecision>((resolve) => set({ pendingApproval: { req, resolve } })),
+        askUser: (req) => new Promise<string>((resolve) => set({ pendingQuestion: { req, resolve } })),
+        enableToolset: (toolsetId) => {
+          if (!get().enabledToolsets.includes(toolsetId)) {
+            get().toggleToolset(toolsetId);
+          }
+        },
+        onEvent: (ev) => {
+          if (ev.type === 'message_delta') {
+            if (ev.deltaKind === 'text' && ev.text) {
+              set((prev) => ({ streamingText: prev.streamingText + ev.text }));
+            } else if (ev.deltaKind === 'thinking' && ev.text) {
+              set((prev) => ({ streamingThinking: prev.streamingThinking + ev.text }));
+            }
+          } else if (ev.type === 'tool_start') {
+            set((prev) => ({
+              streamingSteps: [
+                ...prev.streamingSteps,
+                {
+                  id: ev.call.id,
+                  kind: 'tool',
+                  title: ev.call.name,
+                  detail: ev.call.args?.path || ev.call.args?.command || ev.call.args?.query || '',
+                  status: 'running',
+                  call: ev.call,
+                },
+              ],
+            }));
+          } else if (ev.type === 'tool_progress') {
+            set((prev) => ({
+              streamingSteps: prev.streamingSteps.map((st) =>
+                st.id === ev.callId ? { ...st, progressText: (st.progressText || '') + ev.text } : st,
+              ),
+            }));
+          } else if (ev.type === 'tool_end') {
+            set((prev) => ({
+              streamingSteps: prev.streamingSteps.map((st) =>
+                st.id === ev.callId ? { ...st, status: ev.result.ok ? 'ok' : 'error', result: ev.result } : st,
+              ),
+            }));
+          } else if (ev.type === 'error') {
+            const isAuthErr = /401|403|invalid.*api.?key|unauthorized|revoked/i.test(ev.message);
+            set({ lastError: ev.message, lastErrorAuthProvider: isAuthErr ? providerId : null });
+          }
+        },
+      });
+
+      const newMessages = result.messages.slice(ancestors.length).map((m, idx) =>
+        idx === 0 ? { ...m, parentId } : m,
+      );
+      const firstNewId = newMessages[0]?.id;
+
+      updateActiveSession((s) => ({
+        ...s,
+        messages: [...s.messages, ...newMessages],
+        activeChildByParent: firstNewId
+          ? { ...(s.activeChildByParent || {}), [parentKey]: firstNewId }
+          : s.activeChildByParent,
+        updatedAt: Date.now(),
+      }));
+
+      set({
+        isRunning: false,
+        abortCtrl: null,
+        streamingText: '',
+        streamingThinking: '',
+        streamingSteps: [],
+      });
+    },
+
     sendMessage: async (rawText, opts) => {
       const text = rawText.trim();
       if (!text) return;
@@ -854,11 +1118,15 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
 
       const settings = get().getSettings();
       const catalog = get().getCatalog();
-      const model = resolveModelByClass(
-        get().selectedModelId || settings['mono-ai.model.balanced'] || 'openrouter/auto',
-        settings,
-        catalog,
-      );
+      const activeProv = get().activeProviderId;
+      const model =
+        catalog.find((m) => m.id === get().selectedModelId && String(m.provider) === String(activeProv)) ??
+        catalog.find((m) => String(m.provider) === String(activeProv)) ??
+        resolveModelByClass(
+          get().selectedModelId || settings['mono-ai.model.balanced'] || 'openrouter/auto',
+          settings,
+          catalog,
+        );
       const providerId = String(model.provider);
       const apiKey = get().getApiKey(providerId);
       const baseUrl = getProviderBaseUrl(providerId, settings, get().providerBaseUrlOverrides);
@@ -873,30 +1141,64 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
         return;
       }
 
+      // Smart intent auto-discovery: automatically enable matching lazy toolsets before turn 1
+      const autoSets = inferToolsetsForPrompt(text);
+      if (autoSets.length > 0) {
+        const merged = Array.from(new Set([...get().enabledToolsets, ...autoSets]));
+        if (merged.length !== get().enabledToolsets.length) {
+          set({ enabledToolsets: merged });
+        }
+      }
+
       const session = get().getActiveSession();
-      const userMsgId = `usr_${Date.now().toString(36)}`;
+      const { activeMessages } = getActiveBranch(session.messages, session.activeChildByParent);
+      const editId = opts?.editMessageId || null;
+
+      let conversationPrefix: NeutralMessage[];
+      let parentId: string | null;
+      let parentKey: string;
+
+      if (editId) {
+        const info = getAncestorsBeforeMessage(session.messages, editId);
+        conversationPrefix = info.ancestors;
+        parentId = info.parentId;
+        parentKey = info.parentKey;
+      } else {
+        conversationPrefix = activeMessages;
+        const lastActive = activeMessages[activeMessages.length - 1];
+        parentId = lastActive?.id ?? null;
+        parentKey = parentId ?? ROOT_PARENT_KEY;
+      }
+
+      const userMsgId = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
       const checkpoint = defaultCheckpointManager.createTurn(session.id, userMsgId);
 
       const userMsg: NeutralMessage = {
         id: userMsgId,
-        parentId: session.messages[session.messages.length - 1]?.id ?? null,
+        parentId,
         role: 'user',
         parts: [{ type: 'text', text }],
-        meta: { ts: Date.now(), checkpointId: checkpoint.id },
+        meta: { ts: Date.now(), checkpointId: checkpoint.id, ...(editId ? { edited: true } : {}) },
       };
 
       const nextTitle = session.messages.length === 0 ? text.slice(0, 42) : session.title;
+      const nextChildMap = {
+        ...(session.activeChildByParent || {}),
+        [parentKey]: userMsgId,
+      };
       updateActiveSession((s) => ({
         ...s,
         title: nextTitle,
         updatedAt: Date.now(),
         messages: [...s.messages, userMsg],
+        activeChildByParent: nextChildMap,
       }));
 
       const ctrl = new AbortController();
       set({
         isRunning: true,
         abortCtrl: ctrl,
+        editingMessageId: null,
         streamingText: '',
         streamingThinking: '',
         streamingSteps: [],
@@ -913,15 +1215,17 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
         },
         getTavilyKeys: () => get().getTavilyKeys(),
       });
-      const activeTools = selectActiveTools(
-        allTools,
-        get().mode,
-        get().enabledToolsets,
-        settings['mono-ai.lazyTools'] !== false,
-      );
+      const getCurrentTools = () =>
+        selectActiveTools(
+          allTools,
+          get().mode,
+          get().enabledToolsets,
+          settings['mono-ai.lazyTools'] !== false,
+        );
 
       const api = get().apiRef;
       const workspaceRoot = api?.workspace?.workspaceFolders?.[0]?.uri || api?.workspace?.workspacePath || '/';
+      const inputBranch = [...conversationPrefix, userMsg];
 
       const result = await runAgentLoop({
         sessionId: session.id,
@@ -931,9 +1235,11 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
         apiKey,
         baseUrl,
         systemPrompt: buildSystemPrompt(get().mode, settings, get().enabledToolsets),
-        messages: [...session.messages, userMsg],
-        tools: activeTools,
+        messages: inputBranch,
+        tools: getCurrentTools(),
+        getTools: getCurrentTools,
         enabledToolsets: get().enabledToolsets,
+        getEnabledToolsets: () => get().enabledToolsets,
         workspaceRoot,
         maxSteps: Number(settings['mono-ai.maxSteps'] ?? 20),
         maxTokensPerRun: Number(settings['mono-ai.maxTokensPerRun'] ?? 120000),
@@ -1055,9 +1361,12 @@ export const useMonoAiStore = create<MonoAiState>((set, get) => {
         ),
       };
 
+      // Append only newly generated assistant/tool messages so existing branches are preserved!
+      const appended = result.messages.slice(inputBranch.length);
       updateActiveSession((s) => ({
         ...s,
-        messages: result.messages,
+        messages: [...s.messages, ...appended],
+        activeChildByParent: nextChildMap,
         usage: mergedUsage,
         updatedAt: Date.now(),
       }));

@@ -1,18 +1,23 @@
-// Live searchable Model Picker overlay with Free/Tools/Vision/Reasoning filters,
-// pinned favorites, unboxed price/context metadata, and manual catalog refresh.
+// Live searchable Model Picker overlay with Available / Try tabs:
+// - `Available` appears first when at least one provider has a connected API key (or is local).
+// - `Try` appears first ONLY when zero provider keys are connected (hidden once Available exists).
+// - Keeps strict provider clarity without leaking unrelated providers into active chat.
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { ModelSpec } from '../types';
 import { isFreeModel } from '../providers/catalog';
+import { getProviderDef, isProviderLocal } from '../providers/registry';
 import { AiIcon } from './icons';
 import { S } from './inlineStyles';
 
-type ModelFilter = 'all' | 'free' | 'tools' | 'vision' | 'reasoning';
+type ModelFilter = 'available' | 'try' | 'all' | 'free' | 'tools' | 'vision' | 'reasoning';
 
 interface ModelPickerOverlayProps {
   models: ModelSpec[];
   selectedModelId: string;
   activeProviderId: string;
+  keys: Record<string, string>;
+  providerStatus: Record<string, { ok?: boolean; checking?: boolean; error?: string }>;
   pinnedModelIds: string[];
   catalogLoading: boolean;
   catalogLastUpdated: number;
@@ -21,17 +26,10 @@ interface ModelPickerOverlayProps {
   };
   onSelectModel: (model: ModelSpec) => void;
   onTogglePin: (modelId: string) => void;
+  onOpenProviders: () => void;
   onRefresh: () => void;
   onClose: () => void;
 }
-
-const FILTERS: Array<{ id: ModelFilter; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'free', label: 'Free' },
-  { id: 'tools', label: 'Tools' },
-  { id: 'vision', label: 'Vision' },
-  { id: 'reasoning', label: 'Reasoning' },
-];
 
 function formatCtx(ctx: number): string {
   if (!ctx || ctx <= 0) return '';
@@ -50,35 +48,82 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
   models,
   selectedModelId,
   activeProviderId,
+  keys,
+  providerStatus,
   pinnedModelIds,
   catalogLoading,
   catalogLastUpdated,
   uiComponents,
   onSelectModel,
   onTogglePin,
+  onOpenProviders,
   onRefresh,
   onClose,
 }) => {
+  const connectedProviderIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of models) {
+      const pid = String(m.provider);
+      const hasKey = Boolean(keys[pid]?.trim() || (pid === 'custom' && keys['openai-compat']?.trim()));
+      const verified = Boolean(providerStatus[pid]?.ok);
+      if (verified || (hasKey && !providerStatus[pid]?.error) || isProviderLocal(pid)) {
+        // Only treat paid cloud providers with a saved/verified key as Available (local keyless excluded unless user configured)
+        if (verified || hasKey) {
+          ids.add(pid);
+        }
+      }
+    }
+    return ids;
+  }, [models, keys, providerStatus]);
+
+  const hasAvailable = connectedProviderIds.size > 0;
+
+  const tabs = useMemo<Array<{ id: ModelFilter; label: string }>>(() => {
+    const lead: { id: ModelFilter; label: string } = hasAvailable
+      ? { id: 'available', label: 'Available' }
+      : { id: 'try', label: 'Try' };
+    return [
+      lead,
+      { id: 'all', label: 'All' },
+      { id: 'free', label: 'Free' },
+      { id: 'tools', label: 'Tools' },
+      { id: 'vision', label: 'Vision' },
+      { id: 'reasoning', label: 'Reasoning' },
+    ];
+  }, [hasAvailable]);
+
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<ModelFilter>('all');
+  const [filter, setFilter] = useState<ModelFilter>(hasAvailable ? 'available' : 'try');
   const MsInputBox = uiComponents?.InputBox;
+
+  // Keep active tab valid when Available/Try toggles after connecting or disconnecting a key
+  useEffect(() => {
+    if (hasAvailable && filter === 'try') setFilter('available');
+    else if (!hasAvailable && filter === 'available') setFilter('try');
+  }, [hasAvailable, filter]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = models.filter((m) => {
+      const pid = String(m.provider);
+      if (filter === 'available' && !connectedProviderIds.has(pid)) return false;
+      if (filter === 'try' && !isFreeModel(m) && !m.isFree && m.id !== 'openrouter/free' && pid !== 'ollama' && pid !== 'lmstudio') {
+        return false;
+      }
       if (filter === 'free' && !isFreeModel(m)) return false;
       if (filter === 'tools' && !m.tools) return false;
       if (filter === 'vision' && !m.vision) return false;
       if (filter === 'reasoning' && !m.reasoning) return false;
       if (!q) return true;
+      const provLabel = getProviderDef(pid)?.label || pid;
       return (
         m.label.toLowerCase().includes(q) ||
         m.id.toLowerCase().includes(q) ||
-        String(m.provider).toLowerCase().includes(q)
+        pid.toLowerCase().includes(q) ||
+        provLabel.toLowerCase().includes(q)
       );
     });
 
-    // Sort: pinned first, then active provider, then openrouter/auto & free, then alphabetical
     return list
       .slice()
       .sort((a, b) => {
@@ -86,13 +131,13 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
         const bPin = pinnedModelIds.includes(b.id) ? 0 : 1;
         if (aPin !== bPin) return aPin - bPin;
 
-        const aAuto = a.id === 'openrouter/auto' ? 0 : 1;
-        const bAuto = b.id === 'openrouter/auto' ? 0 : 1;
-        if (aAuto !== bAuto) return aAuto - bAuto;
-
-        const aProv = a.provider === activeProviderId ? 0 : 1;
-        const bProv = b.provider === activeProviderId ? 0 : 1;
+        const aProv = String(a.provider) === String(activeProviderId) ? 0 : 1;
+        const bProv = String(b.provider) === String(activeProviderId) ? 0 : 1;
         if (aProv !== bProv) return aProv - bProv;
+
+        const aConn = connectedProviderIds.has(String(a.provider)) ? 0 : 1;
+        const bConn = connectedProviderIds.has(String(b.provider)) ? 0 : 1;
+        if (aConn !== bConn) return aConn - bConn;
 
         const aFree = isFreeModel(a) ? 0 : 1;
         const bFree = isFreeModel(b) ? 0 : 1;
@@ -101,7 +146,7 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
         return a.label.localeCompare(b.label);
       })
       .slice(0, 120);
-  }, [models, query, filter, pinnedModelIds, activeProviderId]);
+  }, [models, query, filter, pinnedModelIds, activeProviderId, connectedProviderIds]);
 
   const updatedLabel = catalogLastUpdated
     ? `Updated ${new Date(catalogLastUpdated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
@@ -119,11 +164,20 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
             type="button"
             className="mono-ai-btn-tiny"
             style={S.btnTiny}
+            onClick={onOpenProviders}
+            title="Manage API Keys & Providers"
+          >
+            Keys
+          </button>
+          <button
+            type="button"
+            className="mono-ai-btn-tiny"
+            style={S.btnTiny}
             onClick={onRefresh}
             disabled={catalogLoading}
-            title="Refresh live OpenRouter model catalog"
+            title="Refresh model catalog"
           >
-            {catalogLoading ? 'Refreshing…' : 'Refresh'}
+            {catalogLoading ? '…' : 'Refresh'}
           </button>
           <button type="button" className="mono-ai-icon-btn" style={S.iconBtn} onClick={onClose} aria-label="Close">
             <AiIcon.x size={13} />
@@ -134,7 +188,7 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
       <div className="mono-ai-overlay-body" style={S.overlayBody}>
         {MsInputBox ? (
           <MsInputBox
-            placeholder="Search models (e.g. free, claude, gpt, grok, deepseek)…"
+            placeholder="Search models…"
             value={query}
             onChange={setQuery}
           />
@@ -149,8 +203,8 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
           />
         )}
 
-        <div className="mono-ai-filter-bar" style={S.filterBar} role="tablist" aria-label="Filter models">
-          {FILTERS.map((f) => {
+        <div className="mono-ai-filter-bar" style={{ ...S.filterBar, overflowX: 'auto' }} role="tablist" aria-label="Filter models">
+          {tabs.map((f) => {
             const active = filter === f.id;
             return (
               <button
@@ -169,15 +223,16 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
         </div>
 
         <div style={{ fontSize: '10px', color: 'var(--ms-text-faded)' }}>
-          {filtered.length} shown · {updatedLabel}
+          {filtered.length} shown · {hasAvailable ? `${connectedProviderIds.size} connected` : 'No API key connected'} · {updatedLabel}
         </div>
 
         <div className="mono-ai-provider-list" style={S.providerList}>
           {filtered.map((m) => {
-            const isSelected = m.id === selectedModelId;
+            const isSelected = m.id === selectedModelId && String(m.provider) === String(activeProviderId);
             const isPinned = pinnedModelIds.includes(m.id);
+            const provDef = getProviderDef(String(m.provider));
             const metaParts = [
-              String(m.provider),
+              provDef?.shortLabel || String(m.provider),
               formatCtx(m.contextWindow) ? `${formatCtx(m.contextWindow)} ctx` : '',
               formatPrice(m),
             ].filter(Boolean);
@@ -222,7 +277,7 @@ export const ModelPickerOverlay: React.FC<ModelPickerOverlayProps> = ({
           })}
           {filtered.length === 0 && (
             <div style={{ fontSize: '11px', color: 'var(--ms-text-faded)', padding: '12px 4px', textAlign: 'center' }}>
-              No models match the current filters.
+              No models match the current filter.
             </div>
           )}
         </div>

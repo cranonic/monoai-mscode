@@ -26,8 +26,11 @@ const Base: React.FC<IconProps & { children: React.ReactNode }> = ({ size = 14, 
 );
 
 export const AiIcon = {
+  chevronLeft: (p: IconProps) => <Base {...p} size={p.size ?? 10}><path d="M10 4L6 8l4 4" /></Base>,
   chevronRight: (p: IconProps) => <Base {...p} size={p.size ?? 10}><path d="M6 4l4 4-4 4" /></Base>,
   chevronDown: (p: IconProps) => <Base {...p} size={p.size ?? 10}><path d="M4 6l4 4 4-4" /></Base>,
+  arrowDown: (p: IconProps) => <Base {...p}><path d="M8 3v9.5M4.5 9L8 12.5 11.5 9" /></Base>,
+  refresh: (p: IconProps) => <Base {...p}><path d="M13 8a5 5 0 1 1-1.3-3.4L13 6" /><path d="M13 3v3h-3" /></Base>,
   sparkle: (p: IconProps) => <Base {...p}><path d="M8 1.5l1.4 3.9L13.3 7l-3.9 1.4L8 12.3 6.6 8.4 2.7 7l3.9-1.6L8 1.5z" /></Base>,
   send: (p: IconProps) => <Base {...p}><path d="M13.5 2.5L7 9" /><path d="M13.5 2.5l-4.2 11L7 9 2.5 6.7l11-4.2z" /></Base>,
   stop: (p: IconProps) => <Base {...p}><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor" stroke="none" /></Base>,
