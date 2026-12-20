@@ -1,0 +1,76 @@
+{
+  "id": "mono.ai",
+  "name": "Mono AI",
+  "publisher": "MS Code",
+  "description": "Multi-provider coding agent with rail timeline UI, lazy toolsets, Tavily web search pool, checkpoints, and public AI API.",
+  "version": "0.1.0",
+  "category": "AI",
+  "tags": ["ai", "agent", "chat", "copilot", "assistant"],
+  "main": "dist/main.js",
+  "source": "extension.ts",
+  "permissions": ["terminal.exec", "network", "fs.write"],
+  "activates": [
+    "onView:mono.ai",
+    "onUri",
+    "onUri:mono.ai",
+    "onCommand:monoAi.open",
+    "onCommand:monoAi.newChat",
+    "onCommand:monoAi.focus",
+    "onCommand:monoAi.moveToLeft",
+    "onCommand:monoAi.moveToRight",
+    "onCommand:monoAi.stop",
+    "onCommand:monoAi.compact",
+    "onCommand:monoAi.exportChat",
+    "onCommand:monoAi.openSettings",
+    "onCommand:monoAi.addKey",
+    "onCommand:monoAi.about",
+    "onCommand:monoAi.clearHistory",
+    "onCommand:monoAi.selectModel",
+    "onCommand:monoAi.selectMode",
+    "onCommand:monoAi.explainSelection",
+    "onCommand:monoAi.fixDiagnostics",
+    "onCommand:monoAi.generateCommit",
+    "onCommand:monoAi.api.complete",
+    "onCommand:monoAi.api.structured",
+    "onCommand:monoAi.api.chat",
+    "onCommand:monoAi.api.listModels",
+    "onCommand:monoAi.api.usage"
+  ],
+  "contributes": {
+    "activityBar": [
+      {
+        "id": "mono.ai",
+        "title": "Mono AI",
+        "icon": "sparkle",
+        "position": "top",
+        "priority": 45
+      }
+    ],
+    "configuration": "settings.json",
+    "commands": [
+      { "id": "monoAi.open", "title": "Mono AI: Open Chat", "category": "Mono AI", "icon": "sparkle" },
+      { "id": "monoAi.newChat", "title": "Mono AI: New Chat", "category": "Mono AI", "icon": "add" },
+      { "id": "monoAi.focus", "title": "Mono AI: Focus Composer", "category": "Mono AI", "icon": "sparkle" },
+      { "id": "monoAi.moveToLeft", "title": "Mono AI: Move to Left Sidebar", "category": "Mono AI", "icon": "layout-sidebar-left" },
+      { "id": "monoAi.moveToRight", "title": "Mono AI: Move to Right Sidebar", "category": "Mono AI", "icon": "layout-sidebar-right" },
+      { "id": "monoAi.stop", "title": "Mono AI: Stop Current Run", "category": "Mono AI", "icon": "debug-stop" },
+      { "id": "monoAi.compact", "title": "Mono AI: Compact Conversation", "category": "Mono AI", "icon": "collapse-all" },
+      { "id": "monoAi.exportChat", "title": "Mono AI: Export Chat", "category": "Mono AI", "icon": "export" },
+      { "id": "monoAi.openSettings", "title": "Mono AI: Open Settings", "category": "Mono AI", "icon": "settings-gear" },
+      { "id": "monoAi.addKey", "title": "Mono AI: Add API Key", "category": "Mono AI", "icon": "key" },
+      { "id": "monoAi.about", "title": "Mono AI: About & Terms", "category": "Mono AI", "icon": "info" },
+      { "id": "monoAi.clearHistory", "title": "Mono AI: Clear History", "category": "Mono AI", "icon": "trash" },
+      { "id": "monoAi.selectModel", "title": "Mono AI: Select Model", "category": "Mono AI", "icon": "symbol-misc" },
+      { "id": "monoAi.selectMode", "title": "Mono AI: Select Mode", "category": "Mono AI", "icon": "list-selection" },
+      { "id": "monoAi.explainSelection", "title": "Mono AI: Explain Selection", "category": "Mono AI", "icon": "comment" },
+      { "id": "monoAi.fixDiagnostics", "title": "Mono AI: Fix Diagnostics", "category": "Mono AI", "icon": "wrench" },
+      { "id": "monoAi.generateCommit", "title": "Mono AI: Generate Commit Message", "category": "Mono AI", "icon": "git-commit" }
+    ],
+    "menus": {
+      "editor/context": [
+        { "id": "monoAi.menu.explain", "command": "monoAi.explainSelection", "label": "Mono AI: Explain Selection", "icon": "sparkle", "order": 90 },
+        { "id": "monoAi.menu.fix", "command": "monoAi.fixDiagnostics", "label": "Mono AI: Fix Issues", "icon": "wrench", "order": 91 }
+      ]
+    }
+  }
+}

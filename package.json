@@ -1,0 +1,13 @@
+{
+  "name": "mono-ai",
+  "version": "0.1.0",
+  "type": "module",
+  "publisher": "MS Code",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
